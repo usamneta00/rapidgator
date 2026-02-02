@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RapidS3 Porter - ناقل الملفات الذكي</title>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=Noto+Kufi+Arabic:wght@400;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="glass-bg"></div>
+    
+    <div class="container">
+        <header>
+            <div class="logo">
+                <span class="icon">🚀</span>
+                <h1>RapidS3 <span>Porter</span></h1>
+            </div>
+            <p class="subtitle">انقل ملفات Rapidgator إلى S3 بسرعة البرق وبضغطة زر</p>
+        </header>
+
+        <main>
+            <div class="card main-card">
+                <div class="status-badge" id="config-status">
+                    <span class="dot"></span> جاري التحقق من الاتصال بـ S3...
+                </div>
+
+                <div class="input-group">
+                    <label for="links">روابط Rapidgator (رابط في كل سطر)</label>
+                    <textarea id="links" placeholder="https://rapidgator.net/file/..." rows="8"></textarea>
+                </div>
+
+                <button id="start-btn" class="primary-btn">
+                    <span class="btn-text">بدء عملية النقل</span>
+                    <span class="btn-loader"></span>
+                </button>
+            </div>
+
+            <div id="active-tasks" class="hidden">
+                <h2 class="section-title">المهمة الحالية</h2>
+                <div class="card task-card">
+                    <div class="task-info">
+                        <div class="task-header">
+                            <span id="task-status">جاري المعالجة...</span>
+                            <span id="task-progress-text">0%</span>
+                        </div>
+                        <div class="progress-bar">
+                            <div id="progress-fill" style="width: 0%"></div>
+                        </div>
+                    </div>
+                    
+                    <div class="task-details">
+                        <div class="detail-item">
+                            <span class="label">الملف الحالي:</span>
+                            <span id="current-file" class="value">---</span>
+                        </div>
+                        <div class="detail-item">
+                            <span class="label">الملفات المكتملة:</span>
+                            <ul id="completed-list" class="completed-list"></ul>
+                        </div>
+                    </div>
+
+                    <div id="error-log" class="error-log hidden">
+                        <h3>تنبيهات/أخطاء:</h3>
+                        <ul id="log-list"></ul>
+                    </div>
+                </div>
+            </div>
+        </main>
+
+        <footer>
+            <p>© 2026 تم التطوير بواسطة Antigravity لمشروعك على Railway</p>
+        </footer>
+    </div>
+
+    <script>
+        const startBtn = document.getElementById('start-btn');
+        const linksInput = document.getElementById('links');
+        const taskSection = document.getElementById('active-tasks');
+        const progressFill = document.getElementById('progress-fill');
+        const progressText = document.getElementById('task-progress-text');
+        const taskStatus = document.getElementById('task-status');
+        const currentFile = document.getElementById('current-file');
+        const completedList = document.getElementById('completed-list');
+        const logList = document.getElementById('log-list');
+        const errorLog = document.getElementById('error-log');
+        const configBadge = document.getElementById('config-status');
+
+        let pollInterval = null;
+
+        // Check Config on load
+        async function checkConfig() {
+            try {
+                const res = await fetch('/config-check');
+                const data = await res.json();
+                if (data.connected) {
+                    configBadge.innerHTML = '<span class="dot success"></span> S3 متصل وجاهز للعمل';
+                    configBadge.classList.add('success');
+                } else {
+                    configBadge.innerHTML = '<span class="dot error"></span> خطأ في اتصال S3: ' + data.error;
+                    configBadge.classList.add('error');
+                }
+            } catch (e) {
+                configBadge.innerHTML = '<span class="dot error"></span> فشل الاتصال بالسيرفر';
+            }
+        }
+        checkConfig();
+
+        startBtn.addEventListener('click', async () => {
+            const links = linksInput.value.trim();
+            if (!links) return alert('يرجى إدخال الروايط أولاً');
+
+            startBtn.disabled = true;
+            startBtn.classList.add('loading');
+
+            const formData = new FormData();
+            formData.append('links', links);
+
+            try {
+                const res = await fetch('/transfer', {
+                    method: 'POST',
+                    body: formData
+                });
+                const data = await res.json();
+
+                if (data.task_id) {
+                    showTask(data.task_id);
+                } else {
+                    alert('خطأ في بدء المهمة');
+                    startBtn.disabled = false;
+                    startBtn.classList.remove('loading');
+                }
+            } catch (e) {
+                alert('فشل الاتصال بالسيرفر');
+                startBtn.disabled = false;
+                startBtn.classList.remove('loading');
+            }
+        });
+
+        function showTask(taskId) {
+            taskSection.classList.remove('hidden');
+            pollInterval = setInterval(() => pollStatus(taskId), 2000);
+        }
+
+        async function pollStatus(taskId) {
+            try {
+                const res = await fetch(`/status/${taskId}`);
+                const data = await res.json();
+
+                taskStatus.innerText = data.status;
+                progressFill.style.width = data.progress + '%';
+                progressText.innerText = data.progress + '%';
+                currentFile.innerText = data.current_file;
+
+                // Update completed list
+                completedList.innerHTML = data.completed.map(f => `<li>✅ ${f}</li>`).join('');
+
+                // Update logs/errors
+                if (data.logs && data.logs.length > 0) {
+                    errorLog.classList.remove('hidden');
+                    logList.innerHTML = data.logs.map(l => `<li>⚠️ ${l}</li>`).join('');
+                }
+
+                if (data.status === 'Completed' || data.status === 'Failed') {
+                    clearInterval(pollInterval);
+                    startBtn.disabled = false;
+                    startBtn.classList.remove('loading');
+                    if (data.status === 'Completed') {
+                        confettiEffect();
+                    }
+                }
+            } catch (e) {
+                console.error('Polling error', e);
+            }
+        }
+
+        function confettiEffect() {
+            // Simple animation or alert for completion
+            alert('✨ تم اكتمال جميع العمليات بنجاح!');
+        }
+    </script>
+</body>
+</html>
